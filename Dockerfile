@@ -3,8 +3,11 @@ FROM php:8.4-cli
 # Install system dependencies & PHP extensions
 RUN apt-get update && apt-get install -y \
     git curl unzip libpng-dev libonig-dev libxml2-dev libsqlite3-dev sqlite3 \
-    nodejs npm \
     && docker-php-ext-install pdo_sqlite mbstring exif pcntl bcmath gd
+
+# Copy modern Node.js & npm (v22)
+COPY --from=node:22-slim /usr/local/bin /usr/local/bin
+COPY --from=node:22-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
 
 # Install Composer
 COPY --from=composer:latest /usr/bin/composer /usr/bin/composer
