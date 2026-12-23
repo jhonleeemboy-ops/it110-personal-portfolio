@@ -77,3 +77,34 @@ Bash
 npm run build
 # Or for local development:
 composer run dev
+
+
+---
+
+## Demo Owner Login
+- **Login URL:** `/login` (or click **Admin Login** in the navbar)
+- **Email:** `admin@portfolio.test`
+- **Password:** `DemoPass123!`
+
+> **Note:** Run `php artisan migrate --seed` during setup so this demo account is created and email-verified automatically. By default, this demo account is restricted to demonstrate owner access control (`403 Access Denied` on admin routes). To test **Manage Projects** and **Inbox** with this account, set `PORTFOLIO_OWNER_EMAIL=admin@portfolio.test` in your `.env` file.
+
+
+## Screenshots
+
+### Public Portfolio
+![Public Portfolio](docs/screenshots/portfolio.png)
+
+### Manage Projects (Admin Dashboard)
+![Manage Projects](docs/screenshots/manage-projects.png)
+
+### Inbox (Bonus Module)
+![Inbox](docs/screenshots/inbox.png)
+
+---
+
+## Browser Checks
+
+- **Add, edit, and delete a project:** Added, updated, and deleted projects in **Manage Projects**; confirmed every change persisted and appeared on the public portfolio after refreshing.
+- **Submit an invalid project:** Submitted the form without a title; confirmed a validation error message appeared and no record was saved to the database.
+- **Check owner access:** Confirmed signed-out visitors are redirected to `/login`, and signed-in non-owners (`admin@portfolio.test`) receive a `403 Access Denied` response when attempting to access `/projects` or `/inbox`.
+- **Check the layout:** Tested both the public portfolio and admin dashboard at mobile (`~375px`) and desktop widths in both Light and Dark mode; layouts stack cleanly with no overlapping or cut-off buttons.
