@@ -16,7 +16,7 @@ WORKDIR /app
 COPY . .
 
 # Install PHP & JS dependencies and build frontend
-RUN composer install --no-dev --optimize-autoloader
+RUN composer install --optimize-autoloader
 RUN npm install && npm run build
 
 # Ensure SQLite database exists
