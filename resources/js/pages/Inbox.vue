@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
 import { Head, router } from '@inertiajs/vue3';
 import {
+    Check,
     CheckCircle2,
-    Inbox as InboxIcon,
+    ChevronLeft,
+    ChevronRight,
     Mail,
-    MailOpen,
     Reply,
-    Search,
     Trash2,
+    X,
 } from 'lucide-vue-next';
+import { computed, ref } from 'vue';
 
 interface Message {
     id: number;
@@ -24,50 +25,97 @@ const props = defineProps<{
     messages: Message[];
 }>();
 
-const searchQuery = ref('');
-const statusFilter = ref<'all' | 'unread' | 'read'>('all');
-const selectedId = ref<number | null>(props.messages[0]?.id ?? null);
+const PER_PAGE = 10;
+const currentPage = ref(1);
+const expandedIds = ref<number[]>([]);
+const confirmingDeleteId = ref<number | null>(null);
+const feedbackMessage = ref<string | null>(null);
+let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
 
-const unreadCount = computed(() => props.messages.filter((m) => !m.is_read).length);
-const readCount = computed(() => props.messages.filter((m) => m.is_read).length);
+const showFeedback = (msg: string) => {
+    feedbackMessage.value = msg;
+    if (feedbackTimer) clearTimeout(feedbackTimer);
+    feedbackTimer = setTimeout(() => {
+        feedbackMessage.value = null;
+    }, 4000);
+};
 
-const filteredMessages = computed(() => {
-    return props.messages.filter((msg) => {
-        if (statusFilter.value === 'unread' && msg.is_read) return false;
-        if (statusFilter.value === 'read' && !msg.is_read) return false;
+const totalCount = computed(() => props.messages.length);
+const readCount = computed(
+    () => props.messages.filter((m) => m.is_read).length,
+);
+const unreadCount = computed(() => totalCount.value - readCount.value);
 
-        if (!searchQuery.value.trim()) return true;
-        const q = searchQuery.value.toLowerCase();
-        return (
-            msg.name.toLowerCase().includes(q) ||
-            msg.email.toLowerCase().includes(q) ||
-            msg.message.toLowerCase().includes(q)
-        );
-    });
-});
-
-watch(filteredMessages, (list) => {
-    if (!list.some((m) => m.id === selectedId.value)) {
-        selectedId.value = list[0]?.id ?? null;
-    }
-});
-
-const activeMessage = computed(
-    () => filteredMessages.value.find((m) => m.id === selectedId.value) ?? filteredMessages.value[0] ?? null
+const totalPages = computed(() =>
+    Math.max(1, Math.ceil(props.messages.length / PER_PAGE)),
 );
 
-const markAsRead = (id: number) => {
-    router.patch(`/inbox/${id}/read`, {}, { preserveScroll: true });
+const paginatedMessages = computed(() => {
+    const safePage = Math.min(currentPage.value, totalPages.value);
+    const start = (safePage - 1) * PER_PAGE;
+    return props.messages.slice(start, start + PER_PAGE);
+});
+
+const goToPage = (page: number) => {
+    if (page < 1 || page > totalPages.value) return;
+    currentPage.value = page;
+};
+
+const markAsRead = (msg: Message, silent = false) => {
+    if (msg.is_read) return;
+    router.patch(
+        `/messages/${msg.id}/read`,
+        {},
+        {
+            preserveScroll: true,
+            onSuccess: () => {
+                if (!silent) showFeedback('Message marked as read.');
+            },
+        },
+    );
+};
+
+const toggleExpand = (msg: Message) => {
+    if (expandedIds.value.includes(msg.id)) {
+        expandedIds.value = expandedIds.value.filter((id) => id !== msg.id);
+    } else {
+        expandedIds.value.push(msg.id);
+        if (!msg.is_read) {
+            markAsRead(msg, true);
+        }
+    }
+};
+
+const isExpanded = (id: number) => expandedIds.value.includes(id);
+
+const isLongMessage = (text: string) =>
+    text.length > 180 || text.split('\n').length > 3;
+
+const confirmDelete = (id: number) => {
+    confirmingDeleteId.value = id;
+};
+
+const cancelDelete = () => {
+    confirmingDeleteId.value = null;
 };
 
 const deleteMessage = (id: number) => {
-    if (confirm('Are you sure you want to delete this message?')) {
-        router.delete(`/inbox/${id}`, { preserveScroll: true });
-    }
+    router.delete(`/messages/${id}`, {
+        preserveScroll: true,
+        onSuccess: () => {
+            confirmingDeleteId.value = null;
+            if (currentPage.value > totalPages.value) {
+                currentPage.value = totalPages.value;
+            }
+            showFeedback('Message deleted.');
+        },
+    });
 };
 
-const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleString('en-US', {
+const formatFullDate = (dateStr: string) => {
+    const d = new Date(dateStr);
+    if (Number.isNaN(d.getTime())) return dateStr;
+    return d.toLocaleString('en-US', {
         month: 'short',
         day: 'numeric',
         year: 'numeric',
@@ -76,242 +124,281 @@ const formatDate = (dateString: string) => {
     });
 };
 
-const getInitial = (name: string) => name.trim().charAt(0).toUpperCase() || '?';
+const formatRelativeTime = (dateStr: string) => {
+    const d = new Date(dateStr);
+    if (Number.isNaN(d.getTime())) return dateStr;
+    const diffSeconds = Math.floor((Date.now() - d.getTime()) / 1000);
+    if (diffSeconds < 60) return 'Just now';
+    const diffMinutes = Math.floor(diffSeconds / 60);
+    if (diffMinutes < 60)
+        return `${diffMinutes} min${diffMinutes === 1 ? '' : 's'} ago`;
+    const diffHours = Math.floor(diffMinutes / 60);
+    if (diffHours < 24)
+        return `${diffHours} hour${diffHours === 1 ? '' : 's'} ago`;
+    const diffDays = Math.floor(diffHours / 24);
+    if (diffDays < 30)
+        return `${diffDays} day${diffDays === 1 ? '' : 's'} ago`;
+    return formatFullDate(dateStr);
+};
+
+const getMailtoHref = (msg: Message) => {
+    const subject = encodeURIComponent(`Re: Message from ${msg.name}`);
+    return `mailto:${msg.email}?subject=${subject}`;
+};
 </script>
 
 <template>
     <Head title="Inbox" />
 
-    <div class="relative min-h-full overflow-hidden bg-[#0A0C09] text-[#E8EDE2]">
-        <!-- Ambient Glass Orbs -->
-        <div class="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
-            <div class="absolute -top-28 right-0 h-96 w-96 rounded-full bg-[#2D3F0E]/55 blur-[110px]" />
-            <div class="absolute bottom-0 -left-24 h-80 w-80 rounded-full bg-[#8CB31D]/15 blur-[110px]" />
-        </div>
-
-        <div class="relative z-10 mx-auto w-full max-w-6xl space-y-5 p-6 lg:p-8">
-            <!-- Compact Top Strip -->
-            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                    <h1 class="text-2xl font-bold tracking-tight text-white">Inbox</h1>
-                    <p class="text-xs text-[#A8B3A0]">Select a conversation on the left to read and respond.</p>
-                </div>
-                <div class="flex items-center gap-2 text-xs">
-                    <span class="rounded-full border border-[#8CB31D]/20 bg-[#1B1F1A]/55 px-3 py-1 backdrop-blur-md">
-                        Total: <strong class="ml-1 text-white">{{ messages.length }}</strong>
-                    </span>
-                    <span
-                        v-if="unreadCount > 0"
-                        class="rounded-full border border-[#8CB31D]/45 bg-[#2D3F0E]/60 px-3 py-1 text-[#8CB31D] backdrop-blur-md"
-                    >
-                        Unread: <strong class="ml-1">{{ unreadCount }}</strong>
-                    </span>
-                    <span
-                        v-else
-                        class="rounded-full border border-[#8CB31D]/20 bg-[#1B1F1A]/55 px-3 py-1 text-[#A8B3A0] backdrop-blur-md"
-                    >
-                        Read: <strong class="ml-1 text-white">{{ readCount }}</strong>
-                    </span>
-                </div>
+    <div class="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+        <!-- Consistent Page Header -->
+        <div
+            class="mb-8 flex flex-col gap-4 border-b border-neutral-200 pb-6 sm:flex-row sm:items-end sm:justify-between dark:border-neutral-800"
+        >
+            <div>
+                <h1
+                    class="text-2xl font-bold tracking-tight text-neutral-900 sm:text-3xl dark:text-white"
+                >
+                    Inbox
+                </h1>
+                <p
+                    class="mt-1.5 text-sm text-neutral-600 dark:text-neutral-300"
+                >
+                    Messages submitted through your portfolio contact form.
+                </p>
             </div>
 
-            <!-- Split-Pane Reader -->
-            <div
-                class="grid overflow-hidden rounded-3xl border border-[#8CB31D]/20 bg-[#1B1F1A]/45 shadow-[0_8px_32px_0_rgba(0,0,0,0.45)] backdrop-blur-xl lg:grid-cols-12"
+            <!-- Count Chips -->
+            <div class="flex flex-wrap items-center gap-2 text-xs font-medium">
+                <span
+                    class="rounded-full bg-neutral-100 px-3 py-1 text-neutral-800 ring-1 ring-inset ring-neutral-300 dark:bg-neutral-800 dark:text-neutral-200 dark:ring-neutral-700"
+                >
+                    Total: {{ totalCount }}
+                </span>
+                <span
+                    class="rounded-full bg-emerald-50 px-3 py-1 text-emerald-800 ring-1 ring-inset ring-emerald-600/20 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30"
+                >
+                    Unread: {{ unreadCount }}
+                </span>
+                <span
+                    class="rounded-full bg-neutral-100 px-3 py-1 text-neutral-700 ring-1 ring-inset ring-neutral-300 dark:bg-neutral-900 dark:text-neutral-300 dark:ring-neutral-700"
+                >
+                    Read: {{ readCount }}
+                </span>
+            </div>
+        </div>
+
+        <!-- Action Feedback Banner -->
+        <div
+            v-if="feedbackMessage"
+            role="status"
+            aria-live="polite"
+            class="mb-6 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+        >
+            <div class="flex items-center gap-2">
+                <CheckCircle2 class="h-4 w-4 shrink-0" />
+                <span>{{ feedbackMessage }}</span>
+            </div>
+            <button
+                type="button"
+                @click="feedbackMessage = null"
+                aria-label="Dismiss notification"
+                class="rounded p-1 hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-emerald-500 dark:hover:bg-emerald-500/20"
             >
-                <!-- Left Pane: Search, Filters & Message List -->
-                <aside class="flex flex-col border-b border-[#8CB31D]/15 lg:col-span-5 lg:border-r lg:border-b-0">
-                    <div class="space-y-3 border-b border-[#8CB31D]/15 p-4">
-                        <div class="relative">
-                            <Search
-                                class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#A8B3A0]"
-                            />
-                            <input
-                                v-model="searchQuery"
-                                type="text"
-                                placeholder="Search messages..."
-                                class="w-full rounded-xl border border-[#2D3F0E]/80 bg-[#0A0C09]/60 py-1.5 pr-3 pl-9 text-sm text-white placeholder:text-[#6E7868] outline-none transition focus:border-[#8CB31D]"
-                            />
-                        </div>
+                <X class="h-4 w-4" />
+            </button>
+        </div>
 
-                        <div class="grid grid-cols-3 gap-1 rounded-xl border border-[#2D3F0E]/70 bg-[#0A0C09]/55 p-1">
-                            <button
-                                type="button"
-                                @click="statusFilter = 'all'"
-                                :class="[
-                                    'cursor-pointer rounded-lg py-1 text-xs font-medium transition',
-                                    statusFilter === 'all' ? 'bg-[#2D3F0E]/85 text-white' : 'text-[#A8B3A0] hover:text-white',
-                                ]"
-                            >
-                                All
-                            </button>
-                            <button
-                                type="button"
-                                @click="statusFilter = 'unread'"
-                                :class="[
-                                    'cursor-pointer rounded-lg py-1 text-xs font-medium transition',
-                                    statusFilter === 'unread' ? 'bg-[#8CB31D] font-semibold text-[#0A0C09]' : 'text-[#A8B3A0] hover:text-white',
-                                ]"
-                            >
-                                Unread
-                            </button>
-                            <button
-                                type="button"
-                                @click="statusFilter = 'read'"
-                                :class="[
-                                    'cursor-pointer rounded-lg py-1 text-xs font-medium transition',
-                                    statusFilter === 'read' ? 'bg-[#2D3F0E]/85 text-white' : 'text-[#A8B3A0] hover:text-white',
-                                ]"
-                            >
-                                Read
-                            </button>
-                        </div>
-                    </div>
+        <!-- Empty State -->
+        <div
+            v-if="messages.length === 0"
+            class="rounded-2xl border border-dashed border-neutral-300 bg-white p-14 text-center dark:border-neutral-700 dark:bg-neutral-900/40"
+        >
+            <Mail
+                class="mx-auto mb-3 h-8 w-8 text-neutral-400 dark:text-neutral-500"
+            />
+            <p class="text-base font-medium text-neutral-900 dark:text-white">
+                No messages yet
+            </p>
+            <p class="mt-1 text-sm text-neutral-600 dark:text-neutral-300">
+                When visitors send a message from your portfolio, it will appear
+                here.
+            </p>
+        </div>
 
-                    <div class="max-h-[32rem] flex-1 divide-y divide-[#8CB31D]/10 overflow-y-auto">
-                        <div v-if="filteredMessages.length === 0" class="px-4 py-10 text-center text-xs text-[#A8B3A0]">
-                            No messages found.
-                            <button
-                                v-if="messages.length > 0"
-                                type="button"
-                                @click="
-                                    searchQuery = '';
-                                    statusFilter = 'all';
+        <!-- Messages List -->
+        <div v-else class="space-y-4">
+            <article
+                v-for="msg in paginatedMessages"
+                :key="msg.id"
+                class="rounded-2xl border p-5 transition"
+                :class="
+                    msg.is_read
+                        ? 'border-neutral-200 bg-neutral-50/70 dark:border-neutral-800 dark:bg-neutral-900/40'
+                        : 'border-emerald-500/40 bg-white shadow-sm dark:border-emerald-500/40 dark:bg-neutral-900/80'
+                "
+            >
+                <div
+                    class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
+                >
+                    <div class="min-w-0 flex-1 space-y-2">
+                        <div class="flex flex-wrap items-center gap-2.5">
+                            <!-- Unread Green Dot -->
+                            <span
+                                v-if="!msg.is_read"
+                                class="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-500"
+                                aria-label="Unread message"
+                                title="Unread"
+                            />
+                            <h2
+                                class="text-base"
+                                :class="
+                                    msg.is_read
+                                        ? 'font-medium text-neutral-700 dark:text-neutral-300'
+                                        : 'font-bold text-neutral-900 dark:text-white'
                                 "
-                                class="mt-2 block w-full cursor-pointer font-medium text-[#8CB31D] hover:underline"
                             >
-                                Reset filters
-                            </button>
+                                {{ msg.name }}
+                            </h2>
+                            <a
+                                :href="`mailto:${msg.email}`"
+                                class="truncate text-xs text-neutral-600 hover:text-emerald-700 hover:underline dark:text-neutral-400 dark:hover:text-emerald-400"
+                            >
+                                {{ msg.email }}
+                            </a>
                         </div>
 
-                        <button
-                            v-for="msg in filteredMessages"
-                            :key="msg.id"
-                            type="button"
-                            @click="selectedId = msg.id"
+                        <!-- Message Body (Clamped to 3 lines) -->
+                        <p
+                            class="text-sm leading-relaxed whitespace-pre-line"
                             :class="[
-                                'flex w-full cursor-pointer items-start gap-3 p-4 text-left transition',
-                                activeMessage?.id === msg.id
-                                    ? 'bg-[#2D3F0E]/45 ring-1 ring-inset ring-[#8CB31D]/30'
-                                    : 'hover:bg-[#0A0C09]/35',
+                                !isExpanded(msg.id) && 'line-clamp-3',
+                                msg.is_read
+                                    ? 'text-neutral-600 dark:text-neutral-400'
+                                    : 'text-neutral-800 dark:text-neutral-200',
                             ]"
                         >
-                            <div
-                                :class="[
-                                    'flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold',
-                                    msg.is_read
-                                        ? 'border border-[#8CB31D]/25 bg-[#0A0C09]/60 text-[#E8EDE2]'
-                                        : 'bg-[#8CB31D] text-[#0A0C09]',
-                                ]"
-                            >
-                                {{ getInitial(msg.name) }}
-                            </div>
-                            <div class="min-w-0 flex-1">
-                                <div class="flex items-center justify-between gap-2">
-                                    <span class="truncate text-sm font-semibold text-white">{{ msg.name }}</span>
-                                    <span
-                                        v-if="!msg.is_read"
-                                        class="h-2 w-2 shrink-0 rounded-full bg-[#8CB31D] shadow-[0_0_6px_#8CB31D]"
-                                    />
-                                </div>
-                                <p class="truncate text-xs text-[#A8B3A0]">{{ msg.email }}</p>
-                                <p class="mt-1 line-clamp-1 text-xs text-[#C7D1BF]">{{ msg.message }}</p>
-                            </div>
+                            {{ msg.message }}
+                        </p>
+
+                        <button
+                            v-if="isLongMessage(msg.message)"
+                            type="button"
+                            @click="toggleExpand(msg)"
+                            class="cursor-pointer text-xs font-semibold text-emerald-700 hover:underline focus-visible:outline-2 focus-visible:outline-emerald-500 dark:text-emerald-400"
+                        >
+                            {{ isExpanded(msg.id) ? 'Show less' : 'Read more' }}
                         </button>
                     </div>
-                </aside>
 
-                <!-- Right Pane: Active Message Reader -->
-                <main class="flex flex-col justify-between p-6 lg:col-span-7">
-                    <div
-                        v-if="!activeMessage"
-                        class="flex h-full min-h-[20rem] flex-col items-center justify-center text-center"
+                    <!-- Relative Timestamp -->
+                    <time
+                        :datetime="msg.created_at"
+                        :title="formatFullDate(msg.created_at)"
+                        class="shrink-0 text-xs font-medium text-neutral-600 dark:text-neutral-300"
                     >
-                        <div
-                            class="flex h-12 w-12 items-center justify-center rounded-full border border-[#8CB31D]/30 bg-[#0A0C09]/60 text-[#8CB31D]"
+                        {{ formatRelativeTime(msg.created_at) }}
+                    </time>
+                </div>
+
+                <!-- Actions Row -->
+                <div
+                    class="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200/80 pt-3 dark:border-neutral-800"
+                >
+                    <div class="flex flex-wrap items-center gap-2">
+                        <a
+                            :href="getMailtoHref(msg)"
+                            class="inline-flex items-center gap-1.5 rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 transition hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-emerald-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700"
                         >
-                            <InboxIcon class="h-6 w-6" />
-                        </div>
-                        <h3 class="mt-4 text-sm font-semibold text-white">No message selected</h3>
-                        <p class="mt-1 max-w-xs text-xs text-[#A8B3A0]">
-                            When visitors submit your contact form, their messages will appear in this reader.
-                        </p>
+                            <Reply class="h-3.5 w-3.5" />
+                            Reply
+                        </a>
+
+                        <button
+                            v-if="!msg.is_read"
+                            type="button"
+                            @click="markAsRead(msg)"
+                            class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 transition hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-emerald-500 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
+                        >
+                            <Check class="h-3.5 w-3.5" />
+                            Mark as read
+                        </button>
+                        <span
+                            v-else
+                            class="inline-flex items-center gap-1 px-2 text-xs text-neutral-500 dark:text-neutral-400"
+                        >
+                            <Check class="h-3.5 w-3.5" />
+                            Read
+                        </span>
                     </div>
 
-                    <template v-else>
-                        <div class="space-y-6">
-                            <div class="flex flex-wrap items-start justify-between gap-4 border-b border-[#8CB31D]/15 pb-5">
-                                <div class="flex items-center gap-3.5">
-                                    <div
-                                        :class="[
-                                            'flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-base font-bold',
-                                            activeMessage.is_read
-                                                ? 'border border-[#8CB31D]/25 bg-[#0A0C09]/60 text-[#E8EDE2]'
-                                                : 'bg-[#8CB31D] text-[#0A0C09] shadow-[0_0_16px_rgba(140,179,29,0.35)]',
-                                        ]"
-                                    >
-                                        {{ getInitial(activeMessage.name) }}
-                                    </div>
-                                    <div>
-                                        <div class="flex flex-wrap items-center gap-2">
-                                            <h2 class="text-lg font-bold text-white">{{ activeMessage.name }}</h2>
-                                            <span
-                                                v-if="!activeMessage.is_read"
-                                                class="inline-flex items-center gap-1 rounded-full border border-[#8CB31D]/40 bg-[#2D3F0E]/60 px-2 py-0.5 text-[10px] font-medium text-[#8CB31D]"
-                                            >
-                                                <Mail class="h-3 w-3" /> New
-                                            </span>
-                                        </div>
-                                        <a
-                                            :href="`mailto:${activeMessage.email}`"
-                                            class="inline-flex items-center gap-1 text-xs text-[#C7D1BF] hover:text-[#8CB31D]"
-                                        >
-                                            <MailOpen class="h-3 w-3" />
-                                            {{ activeMessage.email }}
-                                        </a>
-                                    </div>
-                                </div>
-
-                                <span class="text-xs text-[#A8B3A0]">{{ formatDate(activeMessage.created_at) }}</span>
-                            </div>
-
-                            <div
-                                class="min-h-[12rem] rounded-2xl border border-[#2D3F0E]/65 bg-[#0A0C09]/55 p-5 text-sm leading-relaxed text-[#D8E0D1] whitespace-pre-line backdrop-blur-md"
+                    <!-- Inline Delete Confirmation -->
+                    <div class="flex items-center gap-2">
+                        <template v-if="confirmingDeleteId === msg.id">
+                            <span
+                                class="text-xs font-medium text-red-700 dark:text-red-400"
                             >
-                                {{ activeMessage.message }}
-                            </div>
-                        </div>
-
-                        <div class="mt-6 flex flex-wrap items-center justify-end gap-2.5 border-t border-[#8CB31D]/15 pt-5">
-                            <button
-                                v-if="!activeMessage.is_read"
-                                type="button"
-                                @click="markAsRead(activeMessage.id)"
-                                class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#8CB31D] px-4 py-2 text-xs font-semibold text-[#0A0C09] transition hover:bg-[#9EC724]"
-                            >
-                                <CheckCircle2 class="h-3.5 w-3.5" />
-                                Mark Read
-                            </button>
-
-                            <a
-                                :href="`mailto:${activeMessage.email}?subject=Re: Portfolio Inquiry`"
-                                class="inline-flex items-center gap-1.5 rounded-xl border border-[#8CB31D]/25 bg-[#0A0C09]/55 px-4 py-2 text-xs font-medium text-[#E8EDE2] transition hover:border-[#8CB31D]/60 hover:text-[#8CB31D]"
-                            >
-                                <Reply class="h-3.5 w-3.5" />
-                                Reply via Email
-                            </a>
-
+                                Delete this message?
+                            </span>
                             <button
                                 type="button"
-                                @click="deleteMessage(activeMessage.id)"
-                                class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2 text-xs font-medium text-red-400 transition hover:border-red-500/50 hover:bg-red-500/20"
+                                @click="deleteMessage(msg.id)"
+                                class="cursor-pointer rounded-md bg-red-600 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-red-500 focus-visible:outline-2 focus-visible:outline-red-500"
                             >
-                                <Trash2 class="h-3.5 w-3.5" />
-                                Delete
+                                Yes
                             </button>
-                        </div>
-                    </template>
-                </main>
+                            <button
+                                type="button"
+                                @click="cancelDelete"
+                                class="cursor-pointer rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 transition hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-emerald-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
+                            >
+                                Cancel
+                            </button>
+                        </template>
+                        <button
+                            v-else
+                            type="button"
+                            @click="confirmDelete(msg.id)"
+                            :aria-label="`Delete message from ${msg.name}`"
+                            class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 transition hover:bg-red-100 focus-visible:outline-2 focus-visible:outline-red-500 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/20"
+                        >
+                            <Trash2 class="h-3.5 w-3.5" />
+                            Delete
+                        </button>
+                    </div>
+                </div>
+            </article>
+
+            <!-- Pagination -->
+            <div
+                v-if="totalPages > 1"
+                class="flex items-center justify-between pt-4"
+            >
+                <p class="text-xs text-neutral-600 dark:text-neutral-300">
+                    Page {{ currentPage }} of {{ totalPages }}
+                </p>
+                <div class="flex items-center gap-2">
+                    <button
+                        type="button"
+                        @click="goToPage(currentPage - 1)"
+                        :disabled="currentPage === 1"
+                        aria-label="Previous page"
+                        class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 transition hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-emerald-500 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                    >
+                        <ChevronLeft class="h-3.5 w-3.5" />
+                        Prev
+                    </button>
+                    <button
+                        type="button"
+                        @click="goToPage(currentPage + 1)"
+                        :disabled="currentPage === totalPages"
+                        aria-label="Next page"
+                        class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 transition hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-emerald-500 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                    >
+                        Next
+                        <ChevronRight class="h-3.5 w-3.5" />
+                    </button>
+                </div>
             </div>
         </div>
     </div>
