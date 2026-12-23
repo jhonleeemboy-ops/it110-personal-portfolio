@@ -1,5 +1,5 @@
 # Personal Portfolio with Admin Dashboard
-
+**Live Demo:** https://it110-personal-portfolio.onrender.com
 **IT 110 – Web Systems and Technologies (Final Project)**  
 **Student:** Jhon Lee Angeles Emboy  
 **Institution:** Caraga State University – Main Campus  
@@ -81,7 +81,7 @@ composer run dev
 
 ---
 
-## Demo Owner Login
+## Live Demo Owner Login
 - **Login URL:** `/login` (or click **Admin Login** in the navbar)
 - **Email:** `admin@portfolio.test`
 - **Password:** `DemoPass123!`
